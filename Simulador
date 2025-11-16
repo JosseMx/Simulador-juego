@@ -1,0 +1,301 @@
+// App.jsx
+// Simulador editable "100 Mexicanos Dijeron" - Single-file React component
+// Requisitos: proyecto Vite + React + Tailwind CSS (recomendado).
+// Instrucciones rápidas:
+// 1) Crear proyecto: `npm create vite@latest my-app -- --template react` 
+// 2) Instalar dependencias, configurar Tailwind según docs oficiales.
+// 3) Reemplazar src/App.jsx con este archivo y poner Tailwind en src/index.css
+// 4) Para PWA: agregar `vite-plugin-pwa` y configurar manifest/service worker (comentarios abajo).
+
+import React, { useState, useEffect, useRef } from 'react';
+
+const sampleData = {
+  title: '100 Mexicanos Dijeron - Demo',
+  teams: [
+    { id: 1, name: 'Equipo A', score: 0 },
+    { id: 2, name: 'Equipo B', score: 0 }
+  ],
+  rounds: [
+    {
+      id: 1,
+      name: 'Ronda 1',
+      questions: [
+        { id: 1, prompt: 'Comida mexicana favorita', answers: [{text: 'Tacos', points: 50},{text:'Pozole',points:20},{text:'Enchiladas',points:15}], locked: false }
+      ]
+    }
+  ],
+  current: { roundId: 1, questionId: 1 }
+};
+
+function uid(prefix = ''){ return prefix + Math.random().toString(36).slice(2,9); }
+
+export default function App(){
+  const [data, setData] = useState(() => {
+    try{ const raw = localStorage.getItem('simulator_data'); return raw ? JSON.parse(raw) : sampleData; }catch(e){ return sampleData; }
+  });
+
+  useEffect(()=>{ localStorage.setItem('simulator_data', JSON.stringify(data)); }, [data]);
+
+  // UI state
+  const [editMode, setEditMode] = useState(false);
+  const [activeRoundId, setActiveRoundId] = useState(data.current.roundId);
+  const [activeQuestionId, setActiveQuestionId] = useState(data.current.questionId);
+  const [timerSec, setTimerSec] = useState(30);
+  const timerRef = useRef(null);
+
+  useEffect(()=>{
+    // sync active with data.current if changed externally
+    setActiveRoundId(data.current.roundId);
+    setActiveQuestionId(data.current.questionId);
+  }, [data.current.roundId, data.current.questionId]);
+
+  // Helpers to find items
+  const findRound = (rid) => data.rounds.find(r=>r.id===rid);
+  const findQuestion = (rid, qid) => {
+    const r = findRound(rid); return r ? r.questions.find(q=>q.id===qid) : null;
+  };
+
+  // Score control
+  const addPoints = (teamId, pts) => {
+    setData(prev=>({
+      ...prev,
+      teams: prev.teams.map(t=> t.id===teamId ? {...t, score: t.score + pts} : t)
+    }));
+  };
+
+  const resetScores = ()=>{
+    setData(prev=> ({...prev, teams: prev.teams.map(t=> ({...t, score:0}))}));
+  };
+
+  // Timer controls
+  const startTimer = (seconds=30)=>{
+    clearInterval(timerRef.current);
+    setTimerSec(seconds);
+    timerRef.current = setInterval(()=>{
+      setTimerSec(s => {
+        if(s<=1){ clearInterval(timerRef.current); return 0; }
+        return s-1;
+      });
+    }, 1000);
+  };
+  const stopTimer = ()=>{ clearInterval(timerRef.current); }
+
+  // CRUD for rounds/questions/answers
+  const addRound = (name='Nueva Ronda')=>{
+    const newR = { id: uid('r_'), name, questions: [] };
+    setData(prev=> ({...prev, rounds: [...prev.rounds, newR]}));
+  };
+
+  const addQuestion = (roundId, prompt='Nueva pregunta')=>{
+    const newQ = { id: uid('q_'), prompt, answers: [], locked:false };
+    setData(prev=> ({...prev, rounds: prev.rounds.map(r=> r.id===roundId ? {...r, questions:[...r.questions,newQ]} : r)}));
+  };
+
+  const addAnswer = (roundId, qid, text='Respuesta', points=10)=>{
+    setData(prev=> ({...prev, rounds: prev.rounds.map(r=> {
+      if(r.id!==roundId) return r;
+      return {...r, questions: r.questions.map(q=> q.id===qid ? {...q, answers:[...q.answers, {id: uid('a_'), text, points, revealed:false}]} : q)}
+    })}));
+  };
+
+  const toggleRevealAnswer = (roundId, qid, aid)=>{
+    setData(prev=> ({...prev, rounds: prev.rounds.map(r=>{
+      if(r.id!==roundId) return r;
+      return {...r, questions: r.questions.map(q=>{
+        if(q.id!==qid) return q;
+        return {...q, answers: q.answers.map(a=> a.id===aid ? {...a, revealed: !a.revealed} : a)}
+      })}
+    })}));
+  };
+
+  const setCurrent = (roundId, questionId)=>{
+    setData(prev=> ({...prev, current: {roundId, questionId}}));
+    setActiveRoundId(roundId); setActiveQuestionId(questionId);
+  };
+
+  // Import/Export
+  const exportJSON = ()=>{
+    const blob = new Blob([JSON.stringify(data, null, 2)], {type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href=url; a.download='simulador_data.json'; a.click(); URL.revokeObjectURL(url);
+  };
+
+  const exportCSV = ()=>{
+    // Flatten to CSV of answers
+    const rows = [['Round','Question','Answer','Points']];
+    data.rounds.forEach(r=> r.questions.forEach(q=> q.answers.forEach(a=> rows.push([r.name, q.prompt, a.text, a.points]))));
+    const csv = rows.map(r=> r.map(c => '"'+String(c).replace(/"/g,'""')+'"').join(',')).join('\n');
+    const blob = new Blob([csv], {type:'text/csv'}); const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href=url; a.download='simulador_data.csv'; a.click(); URL.revokeObjectURL(url);
+  };
+
+  const importFile = (file)=>{
+    const reader = new FileReader();
+    reader.onload = (e)=>{
+      try{
+        const parsed = JSON.parse(e.target.result);
+        setData(parsed);
+        alert('Importación exitosa');
+      }catch(err){ alert('Error al importar: archivo no válido'); }
+    };
+    reader.readAsText(file);
+  };
+
+  // UI components small
+  const RoundList = ()=> (
+    <div className="space-y-2">
+      {data.rounds.map(r=> (
+        <div key={r.id} className={`p-2 rounded border ${r.id===activeRoundId ? 'border-blue-500 bg-blue-50' : 'border-gray-200'}`}>
+          <div className="flex justify-between items-center">
+            <div>
+              <strong>{r.name}</strong> <span className="text-sm text-gray-500">({r.questions.length} preguntas)</span>
+            </div>
+            <div className="flex gap-2">
+              <button onClick={()=>{ addQuestion(r.id); }} className="px-2 py-1 rounded bg-green-500 text-white text-sm">+ Pregunta</button>
+              <button onClick={()=> setCurrent(r.id, r.questions[0]?.id ?? null)} className="px-2 py-1 rounded bg-indigo-500 text-white text-sm">Abrir</button>
+            </div>
+          </div>
+          <div className="mt-2 space-y-1">
+            {r.questions.map(q=> (
+              <div key={q.id} className={`p-2 rounded ${q.id===activeQuestionId ? 'bg-white' : 'bg-gray-50'}`}>
+                <div className="flex justify-between items-start">
+                  <div>
+                    <div className="font-medium">{q.prompt}</div>
+                    <div className="text-xs text-gray-500">{q.answers.length} respuestas</div>
+                  </div>
+                  <div className="flex gap-1">
+                    <button onClick={()=> setCurrent(r.id, q.id)} className="px-2 py-1 text-sm rounded border">Seleccionar</button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+
+  const QuestionBoard = ()=>{
+    const q = findQuestion(activeRoundId, activeQuestionId);
+    if(!q) return <div className="p-4 text-gray-500">Selecciona una pregunta en la izquierda o crea una nueva.</div>;
+    return (
+      <div>
+        <h3 className="text-xl font-bold">{q.prompt}</h3>
+        <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+          {q.answers.map(a=> (
+            <div key={a.id} className={`p-3 rounded border flex justify-between items-center ${a.revealed ? 'bg-yellow-100' : 'bg-white'}`}>
+              <div>
+                <div className="font-medium">{a.text}</div>
+                <div className="text-sm text-gray-600">{a.points} pts</div>
+              </div>
+              <div className="flex flex-col items-end gap-2">
+                <div className="flex gap-1">
+                  <button onClick={()=> toggleRevealAnswer(activeRoundId, q.id, a.id)} className="px-2 py-1 rounded border text-sm">{a.revealed ? 'Ocultar' : 'Revelar'}</button>
+                  <button onClick={()=> {
+                    // award to team
+                    const team = data.teams[0]; // default assign to team 1 for quick demo; UI later allows choose
+                    const pts = a.points;
+                    const tid = prompt('Ingresa id del equipo a sumar (ejemplo 1 o 2):', data.teams[0].id);
+                    const numTid = Number(tid);
+                    if(!isNaN(numTid)) addPoints(numTid, pts);
+                  }} className="px-2 py-1 rounded bg-blue-500 text-white text-sm">+ Dar puntos</button>
+                </div>
+                <div className="text-xs text-gray-500">{a.revealed ? 'Revelada' : 'No revelada'}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="mt-4 flex gap-2">
+          <button onClick={()=> { const txt = prompt('Texto de la respuesta:','Nueva respuesta'); const pts = Number(prompt('Puntos:', '10')); if(txt) addAnswer(activeRoundId, q.id, txt, isNaN(pts)?10:pts); }} className="px-3 py-2 bg-green-600 text-white rounded">+ Añadir respuesta</button>
+          <button onClick={()=> setData(prev=> ({...prev, rounds: prev.rounds.map(r=> r.id===activeRoundId ? {...r, questions: r.questions.map(qq=> qq.id===q.id ? {...qq, locked: !qq.locked} : qq)} : r)}))} className="px-3 py-2 rounded border">Bloquear/Desbloquear</button>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-screen p-6 bg-gradient-to-r from-slate-50 to-white">
+      <div className="max-w-7xl mx-auto">
+        <header className="flex items-center justify-between mb-6">
+          <h1 className="text-2xl font-extrabold">{data.title}</h1>
+          <div className="flex gap-2 items-center">
+            <button onClick={()=> setEditMode(e=>!e)} className="px-3 py-2 rounded border">{editMode? 'Ver' : 'Editar'}</button>
+            <button onClick={exportJSON} className="px-3 py-2 rounded border">Export JSON</button>
+            <button onClick={exportCSV} className="px-3 py-2 rounded border">Export CSV</button>
+            <label className="px-3 py-2 rounded border cursor-pointer">
+              Import
+              <input type="file" accept="application/json" className="hidden" onChange={e=> importFile(e.target.files?.[0])} />
+            </label>
+          </div>
+        </header>
+
+        <main className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+          <aside className="col-span-1 bg-white p-4 rounded shadow-sm">
+            <div className="mb-3 flex justify-between items-center">
+              <div className="font-semibold">Rondas</div>
+              <button onClick={()=> addRound()} className="px-2 py-1 rounded bg-indigo-600 text-white text-sm">+ Ronda</button>
+            </div>
+            <RoundList />
+          </aside>
+
+          <section className="col-span-2 bg-white p-4 rounded shadow-sm">
+            <div className="flex justify-between items-start">
+              <div>
+                <h2 className="text-lg font-bold">Tablero</h2>
+                <div className="text-sm text-gray-500">Ronda: {findRound(activeRoundId)?.name ?? '—'}</div>
+              </div>
+              <div className="flex gap-2 items-center">
+                <div className="text-center">
+                  <div className="text-xs text-gray-500">Timer</div>
+                  <div className="font-mono text-2xl">{String(timerSec).padStart(2,'0')}</div>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <button onClick={()=> startTimer(30)} className="px-3 py-1 rounded bg-green-500 text-white text-sm">Iniciar 30s</button>
+                  <button onClick={()=> stopTimer()} className="px-3 py-1 rounded border text-sm">Detener</button>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4">
+              <QuestionBoard />
+            </div>
+          </section>
+
+          <aside className="col-span-1 bg-white p-4 rounded shadow-sm">
+            <div className="mb-3 flex justify-between items-center">
+              <div className="font-semibold">Equipos</div>
+              <button onClick={()=> setData(prev=> ({...prev, teams: [...prev.teams, {id: uid('t_'), name: 'Equipo '+(prev.teams.length+1), score:0}]}))} className="px-2 py-1 rounded bg-green-600 text-white text-sm">+ Equipo</button>
+            </div>
+            <div className="space-y-2">
+              {data.teams.map(t=> (
+                <div key={t.id} className="p-2 rounded border flex justify-between items-center">
+                  <div>
+                    <div className="font-medium">{t.name}</div>
+                    <div className="text-xs text-gray-500">ID: {t.id}</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-bold text-xl">{t.score}</div>
+                    <div className="flex gap-1 mt-1">
+                      <button onClick={()=>{ const v=Number(prompt('Puntos a añadir (negativo para restar):','10')); if(!isNaN(v)) addPoints(t.id, v); }} className="px-2 py-1 rounded border text-sm">+/-</button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-4 flex flex-col gap-2">
+              <button onClick={resetScores} className="px-3 py-2 rounded border">Reset Scores</button>
+              <button onClick={()=> { if(confirm('¿Deseas borrar todo y cargar demo?')){ setData(sampleData); }}} className="px-3 py-2 rounded border text-sm">Cargar demo</button>
+            </div>
+          </aside>
+        </main>
+
+        <footer className="mt-6 text-sm text-gray-600">
+          <div>Guardado en localStorage. Usa Import/Export para compartir plantillas (JSON/CSV).</div>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+/*
